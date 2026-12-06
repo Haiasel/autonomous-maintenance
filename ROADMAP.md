@@ -3,7 +3,7 @@
 | Phase | Deliverable |
 | --- | --- |
 | 1 | Complete. Python 3.13 baseline, typed domain records, and development checks |
-| 2 | Read-only Codex CLI provider, ChatGPT authentication validation, and mock provider |
+| 2 | Complete. Read-only Codex CLI provider, ChatGPT authentication validation, and mock provider |
 | 3 | Agent roles, prompts, permissions, and structured outputs |
 | 4 | Deterministic workflow with the mock provider and two human approval gates |
 | 5 | PostgreSQL persistence, versioned SQL migrations, and isolated Git worktrees |

@@ -1,6 +1,6 @@
 # Autonomous Maintenance
 
-Autonomous Maintenance is a local Python application for reviewing and maintaining Git repositories with human approval. Phase 1 establishes the domain records and development checks.
+Autonomous Maintenance is a local Python application for reviewing and maintaining Git repositories with human approval. The project includes validated domain records and a read-only Codex provider.
 
 ## Development setup
 
@@ -27,3 +27,23 @@ python -m mypy src tests
 A task describes requested work. A workflow run tracks one attempt to complete it. Each call to an agent has its own execution record, so a retry can preserve the original attempt and its events. Implementation approval and final review have separate gates.
 
 See [ROADMAP.md](ROADMAP.md) for the phase plan.
+
+## Agent providers
+
+`AgentProvider.stream(request)` returns an async generator. Consume it inside
+`async with contextlib.aclosing(...)` so leaving the loop early closes the child
+process. Cancel the consuming task to interrupt an active run.
+
+- `CodexProvider` uses the locally installed Codex CLI and requires a ChatGPT
+  login. Sign in with `codex login` and check using `codex login status`.
+  It starts Codex in read-only mode and expects a local Git repository.
+- `MockProvider` accepts canned JSON and optional progress events. It uses the
+  same response validation as the Codex provider and can run offline.
+
+An `AgentRequest` carries a prompt, working directory, output model, and
+deadline expressed in seconds. Use a Pydantic output model with required fields
+and `extra="forbid"` for Codex structured output. The stream yields progress
+events followed by a single `Completed` event with the typed result and token
+usage when available. It raises a provider error if the run fails.
+
+See [the provider ADR](docs/adr/0002-codex-cli-provider.md) for the integration decision.

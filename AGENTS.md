@@ -5,3 +5,4 @@
 - Keep domain records independent of provider, database, and Git integrations. Application code owns workflow transitions and approval gates.
 - Run pytest, Ruff lint and format checks, and mypy as documented in the README. Report which checks actually ran.
 - Record architecture decisions in `docs/adr/` and reflect phase progress in `ROADMAP.md`.
+- Document new and changed modules, classes, and functions with docstrings. Add inline comments to explain non-obvious decisions, control flow, and safeguards in application code and tests. Explain why the code works this way so a developer learning Python can follow it.
