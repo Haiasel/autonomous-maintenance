@@ -9,7 +9,7 @@
 | 5 | Complete. PostgreSQL checkpoints, interrupted-run recovery, and isolated Git worktrees |
 | 6 | Complete. Fixed-interval scheduling, atomic occurrence claims, and local Markdown reports |
 | 7 | Complete. Local FastAPI API, Jinja dashboard, and versioned operator approvals |
-| 8 | Parallel execution, alternative providers, Docker isolation, and MCP |
+| 8 | Parallel review complete. Alternative providers, Docker isolation, and MCP pending |
 
 ## PostgreSQL
 

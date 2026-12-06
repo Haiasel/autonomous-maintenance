@@ -269,6 +269,8 @@ class Workflow:
 
     def _checkpoint(self) -> None:
         """Prevent further work on this instance if its write cannot be confirmed."""
+        if self._stale:
+            raise CheckpointConflict("Reload the workflow before proceeding")
         if self._store is not None:
             try:
                 self._revision = self._store.save(self.snapshot(), self._revision)
@@ -522,19 +524,28 @@ class Workflow:
         self._transition(WorkflowState.TESTING)
         await self._execute(TESTER, TesterInput(checks=checks))
         self._transition(WorkflowState.REVIEWING)
-        await self._execute(
-            REVIEWER,
-            ReviewerInput(
-                objective=self._task.objective,
-                diff=diff,
-                checks=checks,
-            ),
-        )
-        await self._execute(
-            SECURITY,
-            SecurityInput(objective=self._task.objective, diff=diff),
-        )
+        await self._review_changes(diff, checks)
         self._transition(WorkflowState.AWAITING_APPROVAL)
+
+    async def _review_changes(self, diff: str, checks: list[CheckResult]) -> None:
+        """Review one captured diff in parallel and join both results before approval."""
+        objective = self._task.objective
+        try:
+            # The group owns both streams and cancels the surviving role on failure.
+            async with asyncio.TaskGroup() as reviews:
+                reviews.create_task(
+                    self._execute(
+                        REVIEWER,
+                        ReviewerInput(objective=objective, diff=diff, checks=checks),
+                    )
+                )
+                reviews.create_task(
+                    self._execute(
+                        SECURITY, SecurityInput(objective=objective, diff=diff)
+                    )
+                )
+        except* (ProviderError, ValueError) as failures:
+            raise WorkflowError("Workflow stopped during reviewing") from failures
 
     async def _execute[Input: AgentData, Output: AgentData](
         self,
@@ -561,7 +572,8 @@ class Workflow:
                 attempt=previous + number,
                 started_at=datetime.now(UTC),
             )
-            # Persist the invocation before calling the provider so recovery can identify it.
+            # Reserve the slot before yielding. The other role may finish or start a retry first.
+            position = len(self._attempts)
             self._attempts.append(Attempt(attempt, ()))
             self._checkpoint()
             events: list[ExecutionEvent] = []
@@ -612,8 +624,10 @@ class Workflow:
                 completed = attempt.model_copy(
                     update={"status": status, "finished_at": ended}
                 )
-                self._attempts[-1] = Attempt(
+                self._attempts[position] = Attempt(
                     completed, tuple(events), output_json, error
                 )
-                self._checkpoint()
+                # A sibling with a rejected checkpoint has already invalidated this worker.
+                if not self._stale:
+                    self._checkpoint()
         raise AssertionError("Attempt counter exhausted without a return or error")

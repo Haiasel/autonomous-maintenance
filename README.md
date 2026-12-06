@@ -179,3 +179,13 @@ revision. For final approval of a worktree run, include its reviewed
 The API schema is available at `/openapi.json`.
 
 See [the dashboard ADR](docs/adr/0007-local-dashboard.md) for authentication and approval behavior.
+
+## Parallel review
+
+After testing, the Reviewer and Security roles read the same captured diff in
+parallel. Each role keeps its own attempt history and retry limit. The workflow
+opens final approval after both roles return validated results. If a review
+fails after its retries, the other review is cancelled if it is still running.
+Cancelling the workflow closes both review streams.
+
+See [the parallel review ADR](docs/adr/0008-parallel-review.md) for the join and checkpoint behavior.
