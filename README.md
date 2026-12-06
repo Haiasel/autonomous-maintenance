@@ -115,3 +115,38 @@ docker stop automaintainer-db
 ```
 
 See [the persistence ADR](docs/adr/0005-durable-worktrees.md) for the transaction and recovery design.
+
+## Scheduled simulations and local reports
+
+Set `AUTOMAINTAINER_DSN` to your PostgreSQL connection string and apply migrations.
+The example registers a weekly simulated maintenance run. Its first occurrence is
+due immediately. Supply `--first-due` with an ISO timestamp and timezone to
+start later.
+
+```sh
+python -m autonomous_maintenance migrate
+python -m autonomous_maintenance schedule-add weekly . \
+  --objective "Review repository maintenance findings" --interval-seconds 604800
+python -m autonomous_maintenance schedule-list
+python -m autonomous_maintenance run-due --limit 10
+python -m autonomous_maintenance report RUN_ID > maintenance-report.md
+```
+
+Use the run ID printed by `run-due` in the report command. Scheduled runs use
+mock responses and stop at implementation approval. The default scenario
+produces an empty findings list and a demonstration plan. Pass `--scenario`
+with a JSON file to supply role outputs and simulated checks. Its keys are
+`scanner`, `planner`, `developer`, `tester`, `reviewer`, `security`, and
+`simulation`. Each key is optional and uses the corresponding role output
+schema or the `Simulation` schema. See
+[the scheduling tests](tests/test_scheduling.py) for a sample scenario.
+
+Invoke `run-due` periodically from your system scheduler. Each invocation
+processes a bounded batch and coalesces missed intervals into one occurrence
+per due schedule. Use `schedule-disable SCHEDULE_ID` and
+`schedule-enable SCHEDULE_ID` to control future claims. Already created runs
+retain their history and approval gates. A committed pending run can be picked
+up on the next tick. An interrupted active run uses the Phase 5 recovery process.
+
+Reports read saved records and clearly label simulated outcomes. See
+[the scheduling ADR](docs/adr/0006-scheduled-occurrences.md) for the claim design.

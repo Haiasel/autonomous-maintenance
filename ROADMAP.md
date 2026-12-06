@@ -7,7 +7,7 @@
 | 3 | Complete. Six role definitions with prompts, validated schemas, workspace access, and execution limits |
 | 4 | Complete. In-memory mock workflow with two approval gates, bounded retries, and execution history |
 | 5 | Complete. PostgreSQL checkpoints, interrupted-run recovery, and isolated Git worktrees |
-| 6 | Scheduled maintenance and reporting |
+| 6 | Complete. Fixed-interval scheduling, atomic occurrence claims, and local Markdown reports |
 | 7 | FastAPI API and server-rendered dashboard |
 | 8 | Parallel execution, alternative providers, Docker isolation, and MCP |
 

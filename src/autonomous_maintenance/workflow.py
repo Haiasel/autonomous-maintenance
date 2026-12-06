@@ -112,6 +112,10 @@ class PersistenceError(WorkflowError):
     """Report a missing, stale, or unavailable checkpoint."""
 
 
+class CheckpointConflict(PersistenceError):
+    """Report that another worker already committed the expected revision."""
+
+
 class WorkflowSnapshot(AgentData):
     """Serialize enough state to reload a run and review all prior decisions."""
 
@@ -197,7 +201,7 @@ class Workflow:
         self._store = store
         self._interrupted = False
         self._stale = False
-        self._revision = store.create(self._snapshot()) if store is not None else 0
+        self._revision = store.create(self.snapshot()) if store is not None else 0
 
     @classmethod
     def load(
@@ -229,7 +233,7 @@ class Workflow:
         workflow._interrupted = snapshot.active
         return workflow
 
-    def _snapshot(self) -> WorkflowSnapshot:
+    def snapshot(self) -> WorkflowSnapshot:
         """Capture a consistent checkpoint, including whether a worker claimed it."""
         return WorkflowSnapshot(
             repository=self._repository,
@@ -252,7 +256,7 @@ class Workflow:
         """Prevent further work on this instance if its write cannot be confirmed."""
         if self._store is not None:
             try:
-                self._revision = self._store.save(self._snapshot(), self._revision)
+                self._revision = self._store.save(self.snapshot(), self._revision)
             except Exception:
                 self._stale = True
                 raise
