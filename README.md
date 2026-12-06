@@ -47,3 +47,17 @@ events followed by a single `Completed` event with the typed result and token
 usage when available. It raises a provider error if the run fails.
 
 See [the provider ADR](docs/adr/0002-codex-cli-provider.md) for the integration decision.
+
+## Maintenance roles
+
+The `agents` package defines Scanner, Planner, Developer, Tester, Reviewer,
+and Security roles. Each role turns a validated input model into an
+`AgentRequest` with its own prompt, output model, and workspace access
+requirement. Pass `AgentLimits` to configure the timeout and UTF-8 byte budget
+for task context.
+
+The Tester summarizes checks run by the application. The Developer requires
+write access and can be exercised through the mock provider. The Codex
+adapter currently accepts read-only requests.
+
+See [the agent roles ADR](docs/adr/0003-agent-roles.md) for role boundaries.

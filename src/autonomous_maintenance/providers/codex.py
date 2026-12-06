@@ -21,6 +21,7 @@ from autonomous_maintenance.providers import (
     Progress,
     ProviderError,
     Usage,
+    WorkspaceAccess,
 )
 
 _OUTPUT_LIMIT = 1024 * 1024
@@ -51,6 +52,9 @@ class CodexProvider:
         self, request: AgentRequest[Output]
     ) -> AsyncGenerator[AgentEvent[Output], None]:
         """Stream progress and return a validated result under one deadline."""
+        # Reject unsupported access before checking login or starting any subprocess.
+        if request.workspace_access != WorkspaceAccess.READ_ONLY:
+            raise ProviderError("Codex currently supports read-only requests")
         # Authentication and execution share the same time budget.
         deadline = asyncio.get_running_loop().time() + request.timeout_seconds
         cwd = request.working_directory.resolve()

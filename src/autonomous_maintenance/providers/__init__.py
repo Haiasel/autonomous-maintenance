@@ -2,12 +2,20 @@
 
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from autonomous_maintenance.domain import NonEmptyText
+
+
+class WorkspaceAccess(StrEnum):
+    """Describe the filesystem access an agent request needs."""
+
+    READ_ONLY = "read_only"
+    WORKSPACE_WRITE = "workspace_write"
 
 
 class AgentRequest[Output: BaseModel](BaseModel):
@@ -18,6 +26,7 @@ class AgentRequest[Output: BaseModel](BaseModel):
     prompt: NonEmptyText
     working_directory: Path
     output_model: type[Output]
+    workspace_access: WorkspaceAccess = WorkspaceAccess.READ_ONLY
     timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
 
 

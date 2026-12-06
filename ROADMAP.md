@@ -4,7 +4,7 @@
 | --- | --- |
 | 1 | Complete. Python 3.13 baseline, typed domain records, and development checks |
 | 2 | Complete. Read-only Codex CLI provider, ChatGPT authentication validation, and mock provider |
-| 3 | Agent roles, prompts, permissions, and structured outputs |
+| 3 | Complete. Six role definitions with prompts, validated schemas, workspace access, and execution limits |
 | 4 | Deterministic workflow with the mock provider and two human approval gates |
 | 5 | PostgreSQL persistence, versioned SQL migrations, and isolated Git worktrees |
 | 6 | Scheduled maintenance and reporting |
