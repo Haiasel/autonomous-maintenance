@@ -5,3 +5,8 @@ __pycache__/
 build/
 dist/
 /plan.md
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+/.venv-python39/
