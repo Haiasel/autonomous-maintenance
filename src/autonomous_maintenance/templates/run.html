@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Run details · Autonomous Maintenance{% endblock %}
+{% block content %}
+{% set run = snapshot.run %}
+<a class="back" href="/">All runs</a>
+<h1>{{ snapshot.task.objective }}</h1>
+<dl class="run-meta">
+  <div><dt>State</dt><dd class="state">{{ run.state.value.replace('_', ' ') }}</dd></div>
+  <div><dt>Mode</dt><dd>{{ 'Worktree' if snapshot.worktree else 'Simulation' }}</dd></div>
+  <div><dt>Run ID</dt><dd><code>{{ run.id }}</code></dd></div>
+</dl>
+{% if snapshot.review %}
+<section class="panel">
+  <h2>Reviewed diff</h2>
+  <p>SHA-256 <code>{{ snapshot.review.digest }}</code></p>
+  <pre>{{ snapshot.review.diff }}</pre>
+</section>
+{% endif %}
+{% if gate %}
+<section class="panel decision-panel">
+  <h2>{{ 'Implementation approval' if gate.value == 'implementation' else 'Final approval' }}</h2>
+  {% if gate.value == 'implementation' %}
+    <p>Review the proposed changes in the report below before approving implementation.</p>
+    {% if snapshot.worktree %}<p>Reserved base commit <code>{{ snapshot.worktree.base_commit }}</code></p>{% endif %}
+  {% endif %}
+  <form method="post" action="/runs/{{ run.id }}/decision" class="form-stack">
+    <input type="hidden" name="csrf" value="{{ request.session.csrf }}">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <input type="hidden" name="gate" value="{{ gate.value }}">
+    {% if snapshot.review %}
+    <input type="hidden" name="review_digest" value="{{ snapshot.review.digest }}">
+    {% endif %}
+    <label for="actor">Your name</label>
+    <input id="actor" name="actor" autocomplete="name" required>
+    <label for="rationale">Rationale <span class="muted">(optional)</span></label>
+    <textarea id="rationale" name="rationale" rows="3"></textarea>
+    <div class="actions">
+      <button name="decision" value="approved" type="submit">Approve</button>
+      <button name="decision" value="rejected" type="submit" class="quiet">Reject</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Execution attempts</h2>
+  {% if snapshot.attempts %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Role</th><th scope="col">Attempt</th><th scope="col">Status</th><th scope="col">Events</th></tr></thead>
+      <tbody>
+      {% for attempt in snapshot.attempts %}
+        <tr>
+          <td>{{ attempt.execution.role.value }}</td>
+          <td>{{ attempt.execution.attempt }}</td>
+          <td>{{ attempt.execution.status.value }}</td>
+          <td>{{ attempt.events | length }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>No execution attempts recorded.</p>
+  {% endif %}
+</section>
+<section class="panel">
+  <h2>Maintenance report</h2>
+  <pre>{{ report }}</pre>
+</section>
+{% endblock %}

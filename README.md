@@ -150,3 +150,32 @@ up on the next tick. An interrupted active run uses the Phase 5 recovery process
 
 Reports read saved records and clearly label simulated outcomes. See
 [the scheduling ADR](docs/adr/0006-scheduled-occurrences.md) for the claim design.
+
+## Local dashboard and REST API
+
+With `AUTOMAINTAINER_DSN` set and PostgreSQL running, apply the migrations,
+set a local operator token, and start the app:
+
+```sh
+python -m autonomous_maintenance migrate
+export AUTOMAINTAINER_WEB_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python -m uvicorn autonomous_maintenance.web:from_environment --factory \
+  --host 127.0.0.1 --port 8000
+```
+
+Open <http://127.0.0.1:8000/> and enter the token from that shell. The dashboard
+lists runs and schedules, shows saved reports and diffs, and lets the operator
+record decisions and enable or disable future schedule occurrences. Keep
+using `run-due` for scheduled execution. Recording a decision advances the
+saved state and returns control to the operator.
+
+The REST API accepts `Authorization: Bearer <operator-token>`. Use
+`GET /api/runs` for recent runs, `GET /api/runs/{run_id}` for details and the
+current revision, and `GET /api/runs/{run_id}/report` for Markdown text.
+Submit a decision to `POST /api/runs/{run_id}/approvals` using the displayed
+revision. For final approval of a worktree run, include its reviewed
+`review_digest`. `GET /api/schedules` lists schedules and
+`PATCH /api/schedules/{schedule_id}` accepts an `enabled` boolean.
+The API schema is available at `/openapi.json`.
+
+See [the dashboard ADR](docs/adr/0007-local-dashboard.md) for authentication and approval behavior.

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Runs and schedules · Autonomous Maintenance{% endblock %}
+{% block content %}
+<h1>Maintenance runs</h1>
+<section class="panel" aria-labelledby="run-list-heading">
+  <h2 id="run-list-heading">Recent runs</h2>
+  {% if runs %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Objective</th><th scope="col">State</th><th scope="col">Mode</th><th scope="col">Created</th></tr></thead>
+      <tbody>
+      {% for item in runs %}
+        <tr>
+          <td><a href="/runs/{{ item.run.id }}">{{ item.objective }}</a></td>
+          <td><span class="state">{{ item.run.state.value.replace('_', ' ') }}</span></td>
+          <td>{{ 'Worktree' if item.worktree else 'Simulation' }}</td>
+          <td><time datetime="{{ item.run.created_at.isoformat() }}">{{ item.run.created_at.strftime('%Y-%m-%d %H:%M %Z') }}</time></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <p>No runs on this page.</p>
+  {% endif %}
+  {% if offset or has_next %}
+    <nav class="pagination" aria-label="Run pages">
+      {% if offset %}<a href="/?offset={{ [offset - page_size, 0] | max }}">Previous runs</a>{% endif %}
+      {% if has_next %}<a href="/?offset={{ offset + page_size }}">Older runs</a>{% endif %}
+    </nav>
+  {% endif %}
+</section>
+<section class="panel" id="schedules">
+  <h2>Schedules</h2>
+  {% if schedules %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Schedule</th><th scope="col">Status</th><th scope="col">Next due</th><th scope="col">Action</th></tr></thead>
+      <tbody>
+      {% for item in schedules %}
+        <tr>
+          <td>{{ item.name }}</td>
+          <td>{{ 'Enabled' if item.enabled else 'Disabled' }}</td>
+          <td><time datetime="{{ item.next_due_at.isoformat() }}">{{ item.next_due_at.strftime('%Y-%m-%d %H:%M %Z') }}</time></td>
+          <td>
+            <form method="post" action="/schedules/{{ item.id }}/status">
+              <input type="hidden" name="csrf" value="{{ request.session.csrf }}">
+              <input type="hidden" name="enabled" value="{{ 'false' if item.enabled else 'true' }}">
+              <button type="submit" class="quiet" aria-label="{{ 'Disable' if item.enabled else 'Enable' }} {{ item.name }}">{{ 'Disable' if item.enabled else 'Enable' }}</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <p>No schedules configured.</p>
+  {% endif %}
+</section>
+{% endblock %}

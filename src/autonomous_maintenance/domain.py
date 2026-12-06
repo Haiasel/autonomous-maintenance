@@ -133,6 +133,9 @@ class Artifact(Record):
     location: NonEmptyText
 
 
+ReviewDigest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+
+
 class Approval(Record):
     """Record a human decision and optionally identify the reviewed diff."""
 

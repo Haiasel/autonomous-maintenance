@@ -1,18 +1,13 @@
 """Verify fixed-interval scheduling and reports with a disposable PostgreSQL schema."""
 
 import asyncio
-import os
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
-from uuid import UUID, uuid4
+from uuid import UUID
 
-import psycopg
 import pytest
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 
 from autonomous_maintenance.__main__ import main
 from autonomous_maintenance.agents.schemas import (
@@ -44,26 +39,6 @@ from autonomous_maintenance.scheduling import (
 from autonomous_maintenance.workflow import Simulation, Workflow
 
 NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)
-
-
-@pytest.fixture
-def database() -> Iterator[tuple[str, PostgresWorkflowStore]]:
-    """Isolate competing scheduler tests from every other schedule and run."""
-    dsn = os.getenv("AUTOMAINTAINER_TEST_DSN")
-    if dsn is None:
-        pytest.skip("Set AUTOMAINTAINER_TEST_DSN to run PostgreSQL integration tests")
-    schema = f"scheduler_test_{uuid4().hex}"
-    identifier = sql.Identifier(schema)
-    with psycopg.connect(dsn) as conn:
-        conn.execute(sql.SQL("CREATE SCHEMA {}").format(identifier))
-    try:
-        isolated_dsn = make_conninfo(dsn, options=f"-c search_path={schema}")
-        store = PostgresWorkflowStore(isolated_dsn)
-        store.migrate()
-        yield isolated_dsn, store
-    finally:
-        with psycopg.connect(dsn) as conn:
-            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
 
 
 def add_schedule(

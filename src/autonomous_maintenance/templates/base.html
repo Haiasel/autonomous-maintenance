@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Autonomous Maintenance{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='/dashboard.css') }}">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="/">Autonomous Maintenance</a>
+      {% if request.session.get('operator') %}
+      <nav aria-label="Main navigation">
+        <a href="/">Runs</a>
+        <a href="/#schedules">Schedules</a>
+        <form action="/logout" method="post">
+          <input type="hidden" name="csrf" value="{{ request.session.csrf }}">
+          <button type="submit" class="quiet">Sign out</button>
+        </form>
+      </nav>
+      {% endif %}
+    </div>
+  </header>
+  <main id="main" class="shell">{% block content %}{% endblock %}</main>
+</body>
+</html>

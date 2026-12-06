@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Request error · Autonomous Maintenance{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Request could not be completed</h1>
+  <p role="alert">{{ message }}</p>
+  <a href="/">Back to runs</a>
+</section>
+{% endblock %}

@@ -112,6 +112,10 @@ class PersistenceError(WorkflowError):
     """Report a missing, stale, or unavailable checkpoint."""
 
 
+class RecordNotFound(PersistenceError):
+    """Report that a requested run or schedule is absent."""
+
+
 class CheckpointConflict(PersistenceError):
     """Report that another worker already committed the expected revision."""
 
@@ -158,7 +162,7 @@ class Workflow:
         self,
         repository: Repository,
         task: Task,
-        providers: Mapping[AgentRole, MockProvider],
+        providers: Mapping[AgentRole, MockProvider] | None,
         simulation: Simulation,
         *,
         max_attempts: int = 2,
@@ -171,15 +175,20 @@ class Workflow:
             raise ValueError("Task belongs to a different repository")
         if type(max_attempts) is not int or max_attempts < 1:
             raise ValueError("max_attempts must be a positive integer")
-        if providers.keys() != set(AgentRole) or not all(
-            isinstance(provider, MockProvider) for provider in providers.values()
+        if providers is None and store is not None:
+            raise ValueError("New durable workflows require execution providers")
+        if providers is not None and (
+            providers.keys() != set(AgentRole)
+            or not all(
+                isinstance(provider, MockProvider) for provider in providers.values()
+            )
         ):
             raise ValueError(
                 "Simulation requires one mock provider for each agent role"
             )
         self._repository = repository
         self._task = task
-        self._providers = dict(providers)
+        self._providers = dict(providers) if providers is not None else {}
         self._simulation = simulation
         self._max_attempts = max_attempts
         self._limits = limits
@@ -207,11 +216,17 @@ class Workflow:
     def load(
         cls,
         run_id: UUID,
-        providers: Mapping[AgentRole, MockProvider],
+        providers: Mapping[AgentRole, MockProvider] | None,
         store: WorkflowStore,
+        *,
+        expected_revision: int | None = None,
     ) -> Self:
-        """Restore a checkpoint without running any role or repeating a decision."""
+        """Restore a run for execution or pass no providers for decision-only access."""
         snapshot, revision = store.load(run_id)
+        if expected_revision is not None and revision != expected_revision:
+            raise CheckpointConflict(
+                "Workflow changed since it was displayed; reload before deciding"
+            )
         workflow = cls(
             snapshot.repository,
             snapshot.task,
@@ -336,6 +351,10 @@ class Workflow:
     async def advance(self) -> WorkflowRun:
         """Run one stage until it reaches its next human decision."""
         self._require_idle()
+        if not self._providers:
+            raise WorkflowError(
+                "Execution providers are required to advance the workflow"
+            )
         state = self.run.state
         if state not in {WorkflowState.PENDING, WorkflowState.IMPLEMENTING}:
             raise WorkflowError(f"Cannot advance from {state.value}")

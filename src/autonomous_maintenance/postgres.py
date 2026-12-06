@@ -10,7 +10,7 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
-from autonomous_maintenance.domain import Task
+from autonomous_maintenance.domain import Record, Task, WorkflowRun
 from autonomous_maintenance.scheduling import (
     BatchSize,
     MaintenanceSchedule,
@@ -20,9 +20,19 @@ from autonomous_maintenance.scheduling import (
 from autonomous_maintenance.workflow import (
     CheckpointConflict,
     PersistenceError,
+    RecordNotFound,
     Workflow,
     WorkflowSnapshot,
 )
+
+
+class RunSummary(Record):
+    """Describe a run without loading its execution history."""
+
+    run: WorkflowRun
+    objective: str
+    active: bool
+    worktree: bool
 
 
 class PostgresWorkflowStore:
@@ -99,11 +109,25 @@ class PostgresWorkflowStore:
                 (run_id,),
             ).fetchone()
         if row is None:
-            raise PersistenceError("Workflow run does not exist")
+            raise RecordNotFound("Workflow run does not exist")
         snapshot, revision = row
         if not isinstance(revision, int):
             raise PersistenceError("Workflow checkpoint has an invalid revision")
         return WorkflowSnapshot.model_validate_json(json.dumps(snapshot)), revision
+
+    def list_runs(self, *, limit: int, offset: int = 0) -> tuple[RunSummary, ...]:
+        """Read a recent page without transferring diffs or log payloads."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT jsonb_build_object("
+                "'run', snapshot->'run', 'objective', snapshot->'task'->'objective', "
+                "'active', snapshot->'active', 'worktree', snapshot->'worktree' IS DISTINCT FROM 'null'::jsonb) "
+                "FROM maintenance_runs "
+                "ORDER BY (snapshot->'run'->>'created_at')::timestamptz DESC, id DESC "
+                "LIMIT %s OFFSET %s",
+                (limit, offset),
+            ).fetchall()
+        return tuple(RunSummary.model_validate(row[0]) for row in rows)
 
     def save(self, snapshot: WorkflowSnapshot, revision: int) -> int:
         """Save exactly one revision, rejecting stale decisions and stage claims."""
@@ -157,7 +181,7 @@ class PostgresWorkflowStore:
                 (schedule_id,),
             ).fetchone()
         if row is None:
-            raise PersistenceError("Maintenance schedule does not exist")
+            raise RecordNotFound("Maintenance schedule does not exist")
         return self._schedule(row)
 
     def enable_schedule(self, schedule_id: UUID, enabled: bool) -> None:
@@ -168,7 +192,7 @@ class PostgresWorkflowStore:
                 (enabled, schedule_id),
             )
             if cursor.rowcount != 1:
-                raise PersistenceError("Maintenance schedule does not exist")
+                raise RecordNotFound("Maintenance schedule does not exist")
 
     @staticmethod
     def _schedule(row: tuple[object, ...]) -> MaintenanceSchedule:

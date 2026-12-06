@@ -8,7 +8,7 @@
 | 4 | Complete. In-memory mock workflow with two approval gates, bounded retries, and execution history |
 | 5 | Complete. PostgreSQL checkpoints, interrupted-run recovery, and isolated Git worktrees |
 | 6 | Complete. Fixed-interval scheduling, atomic occurrence claims, and local Markdown reports |
-| 7 | FastAPI API and server-rendered dashboard |
+| 7 | Complete. Local FastAPI API, Jinja dashboard, and versioned operator approvals |
 | 8 | Parallel execution, alternative providers, Docker isolation, and MCP |
 
 ## PostgreSQL
