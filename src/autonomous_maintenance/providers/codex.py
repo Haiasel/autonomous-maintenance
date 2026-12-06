@@ -23,6 +23,7 @@ from autonomous_maintenance.providers import (
     Usage,
     WorkspaceAccess,
 )
+from autonomous_maintenance.worktrees import WorktreeSpec
 
 _OUTPUT_LIMIT = 1024 * 1024
 # Keep the environment needed to locate Codex and reuse its local login.
@@ -44,20 +45,36 @@ _PROGRESS_KINDS = frozenset(
 class CodexProvider:
     """Translate a provider request into one read-only Codex CLI run."""
 
-    def __init__(self, executable: str = "codex") -> None:
+    def __init__(
+        self, executable: str = "codex", *, worktree: WorktreeSpec | None = None
+    ) -> None:
         """Allow tests to substitute a fake executable."""
         self._executable = executable
+        self._worktree = worktree
 
     async def stream[Output: BaseModel](
         self, request: AgentRequest[Output]
     ) -> AsyncGenerator[AgentEvent[Output], None]:
         """Stream progress and return a validated result under one deadline."""
-        # Reject unsupported access before checking login or starting any subprocess.
+        cwd = request.working_directory.resolve()
+        sandbox = "--sandbox=read-only"
+        workspace_settings: tuple[str, ...] = ()
         if request.workspace_access != WorkspaceAccess.READ_ONLY:
-            raise ProviderError("Codex currently supports read-only requests")
+            if self._worktree is None or cwd != self._worktree.path:
+                raise ProviderError(
+                    "Codex requires an approved worktree for write requests (default is read-only)"
+                )
+            self._worktree.verify()
+            sandbox = "--sandbox=workspace-write"
+            # Limit writes to the registered workspace and disable sandbox networking.
+            workspace_settings = (
+                "--config=sandbox_workspace_write.network_access=false",
+                "--config=sandbox_workspace_write.exclude_slash_tmp=true",
+                "--config=sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                "--config=sandbox_workspace_write.writable_roots=[]",
+            )
         # Authentication and execution share the same time budget.
         deadline = asyncio.get_running_loop().time() + request.timeout_seconds
-        cwd = request.working_directory.resolve()
         try:
             await self._check_login(cwd, deadline)
             with TemporaryDirectory(prefix="automaintainer-") as directory:
@@ -76,7 +93,8 @@ class CodexProvider:
                             "--ask-for-approval=never",
                             "exec",
                             "--ignore-user-config",
-                            "--sandbox=read-only",
+                            sandbox,
+                            *workspace_settings,
                             "--ephemeral",
                             "--json",
                             "--output-schema",

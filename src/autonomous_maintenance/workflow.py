@@ -5,6 +5,9 @@ from collections.abc import Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Protocol, Self
+from uuid import UUID
 
 from autonomous_maintenance.agents import (
     DEVELOPER,
@@ -42,12 +45,15 @@ from autonomous_maintenance.domain import (
     WorkflowState,
 )
 from autonomous_maintenance.providers import (
+    AgentProvider,
     Completed,
     ExecutionTimeout,
     Progress,
     ProviderError,
 )
+from autonomous_maintenance.providers.codex import CodexProvider
 from autonomous_maintenance.providers.mock import MockProvider
+from autonomous_maintenance.worktrees import ReviewSnapshot, WorktreeError, WorktreeSpec
 
 # Only engine-owned actions can advance this table. Agent output is workflow data.
 _NEXT: dict[WorkflowState, frozenset[WorkflowState]] = {
@@ -102,8 +108,47 @@ class Simulation(AgentData):
     diff: NonEmptyText
 
 
+class PersistenceError(WorkflowError):
+    """Report a missing, stale, or unavailable checkpoint."""
+
+
+class WorkflowSnapshot(AgentData):
+    """Serialize enough state to reload a run and review all prior decisions."""
+
+    repository: Repository
+    task: Task
+    simulation: Simulation
+    run: WorkflowRun
+    plan: PlanOutput | None
+    transitions: tuple[Transition, ...]
+    attempts: tuple[Attempt, ...]
+    approvals: tuple[Approval, ...]
+    resume_state: WorkflowState | None
+    active: bool
+    limits: AgentLimits
+    max_attempts: int
+    worktree: WorktreeSpec | None
+    review: ReviewSnapshot | None
+
+
+class WorkflowStore(Protocol):
+    """Provide durable compare-and-swap checkpoints to the engine."""
+
+    def create(self, snapshot: WorkflowSnapshot) -> int:
+        """Register a new run and return its initial revision."""
+        ...
+
+    def load(self, run_id: UUID) -> tuple[WorkflowSnapshot, int]:
+        """Read the run and its revision from storage."""
+        ...
+
+    def save(self, snapshot: WorkflowSnapshot, revision: int) -> int:
+        """Commit a checkpoint only if no other caller has advanced the run."""
+        ...
+
+
 class Workflow:
-    """Own progression and history for one in-memory run."""
+    """Own progression and history for one simulated run."""
 
     def __init__(
         self,
@@ -114,6 +159,8 @@ class Workflow:
         *,
         max_attempts: int = 2,
         limits: AgentLimits = AgentLimits(),
+        store: WorkflowStore | None = None,
+        worktree_root: Path | None = None,
     ) -> None:
         """Create a run with explicit mock providers and a bounded retry policy."""
         if task.repository_id != repository.id:
@@ -139,6 +186,113 @@ class Workflow:
         self._transitions: list[Transition] = []
         self._attempts: list[Attempt] = []
         self._approvals: list[Approval] = []
+        if worktree_root is not None and store is None:
+            raise ValueError("Worktree runs require a durable checkpoint store")
+        self._worktree = (
+            WorktreeSpec.reserve(repository.local_path, worktree_root, self._run.id)
+            if worktree_root is not None
+            else None
+        )
+        self._review: ReviewSnapshot | None = None
+        self._store = store
+        self._interrupted = False
+        self._stale = False
+        self._revision = store.create(self._snapshot()) if store is not None else 0
+
+    @classmethod
+    def load(
+        cls,
+        run_id: UUID,
+        providers: Mapping[AgentRole, MockProvider],
+        store: WorkflowStore,
+    ) -> Self:
+        """Restore a checkpoint without running any role or repeating a decision."""
+        snapshot, revision = store.load(run_id)
+        workflow = cls(
+            snapshot.repository,
+            snapshot.task,
+            providers,
+            snapshot.simulation,
+            limits=snapshot.limits,
+            max_attempts=snapshot.max_attempts,
+        )
+        workflow._worktree = snapshot.worktree
+        workflow._review = snapshot.review
+        workflow._run = snapshot.run
+        workflow._plan = snapshot.plan
+        workflow._transitions = list(snapshot.transitions)
+        workflow._attempts = list(snapshot.attempts)
+        workflow._approvals = list(snapshot.approvals)
+        workflow._resume_state = snapshot.resume_state
+        workflow._store = store
+        workflow._revision = revision
+        workflow._interrupted = snapshot.active
+        return workflow
+
+    def _snapshot(self) -> WorkflowSnapshot:
+        """Capture a consistent checkpoint, including whether a worker claimed it."""
+        return WorkflowSnapshot(
+            repository=self._repository,
+            task=self._task,
+            simulation=self._simulation,
+            run=self._run,
+            plan=self._plan,
+            transitions=self.transitions,
+            attempts=self.attempts,
+            approvals=self.approvals,
+            resume_state=self._resume_state,
+            active=self._active or self._interrupted,
+            limits=self._limits,
+            max_attempts=self._max_attempts,
+            worktree=self._worktree,
+            review=self._review,
+        )
+
+    def _checkpoint(self) -> None:
+        """Prevent further work on this instance if its write cannot be confirmed."""
+        if self._store is not None:
+            try:
+                self._revision = self._store.save(self._snapshot(), self._revision)
+            except Exception:
+                self._stale = True
+                raise
+
+    def recover_interrupted(self, *, previous_worker_stopped: bool) -> WorkflowRun:
+        """Reconcile a claimed run after an operator confirms the worker stopped."""
+        if (
+            self._active
+            or self._stale
+            or not self._interrupted
+            or not previous_worker_stopped
+        ):
+            raise WorkflowError("Recovery requires a reloaded run and a stopped worker")
+
+        state = self.run.state
+        if state in {WorkflowState.SCANNING, WorkflowState.PLANNING}:
+            self._resume_state = WorkflowState.PENDING
+        elif state in {
+            WorkflowState.IMPLEMENTING,
+            WorkflowState.TESTING,
+            WorkflowState.REVIEWING,
+        }:
+            self._resume_state = WorkflowState.IMPLEMENTING
+
+        for index, attempt in enumerate(self._attempts):
+            if attempt.execution.status == ExecutionStatus.RUNNING:
+                ended = max(datetime.now(UTC), attempt.execution.started_at)
+                execution = attempt.execution.model_copy(
+                    update={"status": ExecutionStatus.CANCELLED, "finished_at": ended}
+                )
+                self._attempts[index] = Attempt(
+                    execution, attempt.events, error="Worker stopped during execution"
+                )
+
+        # A recovered active stage pauses even when restarting the simulation is safe.
+        if self._resume_state is not None and state != WorkflowState.PAUSED:
+            self._transition(WorkflowState.PAUSED, checkpoint=False)
+        self._interrupted = False
+        self._checkpoint()
+        return self.run
 
     @property
     def run(self) -> WorkflowRun:
@@ -165,6 +319,16 @@ class Workflow:
         """Expose the simulated diff and checks available for human review."""
         return self._simulation
 
+    @property
+    def worktree(self) -> WorktreeSpec | None:
+        """Show the reserved checkout and base before implementation approval."""
+        return self._worktree
+
+    @property
+    def review(self) -> ReviewSnapshot | None:
+        """Show the captured diff and the digest needed for final approval."""
+        return self._review
+
     async def advance(self) -> WorkflowRun:
         """Run one stage until it reaches its next human decision."""
         self._require_idle()
@@ -175,22 +339,28 @@ class Workflow:
         # Claim this run before the first await so concurrent callers cannot duplicate a stage.
         self._active = True
         try:
+            self._checkpoint()
             if state == WorkflowState.PENDING:
                 await self._scan_and_plan()
             else:
                 await self._implement_and_review()
         except asyncio.CancelledError:
-            self._transition(WorkflowState.CANCELLED)
+            if not self._stale:
+                self._transition(WorkflowState.CANCELLED)
             raise
         except Exception as error:
+            if self._stale:
+                raise
             self._transition(WorkflowState.FAILED)
-            if isinstance(error, (ProviderError, ValueError)):
+            if isinstance(error, (ProviderError, ValueError, WorktreeError)):
                 raise WorkflowError(
                     f"Workflow stopped during {self.transitions[-1].previous.value}"
                 ) from error
             raise
         finally:
             self._active = False
+            if not self._stale:
+                self._checkpoint()
         return self.run
 
     def decide(self, approval: Approval) -> WorkflowRun:
@@ -202,6 +372,16 @@ class Workflow:
                 "Decision does not match the current approval gate and run"
             )
 
+        if (
+            approval.decision == ApprovalDecision.APPROVED
+            and approval.gate == ApprovalGate.FINAL_REVIEW
+            and self._worktree is not None
+        ):
+            if self._review is None or approval.review_digest != self._review.digest:
+                raise WorkflowError("Final approval must identify the reviewed diff")
+            if self._worktree.snapshot().digest != self._review.digest:
+                raise WorkflowError("Worktree changed after review")
+
         if approval.decision == ApprovalDecision.REJECTED:
             target = WorkflowState.CANCELLED
         elif approval.gate == ApprovalGate.IMPLEMENTATION:
@@ -209,8 +389,9 @@ class Workflow:
         else:
             target = WorkflowState.COMPLETED
         # The state and decision change together without yielding to another caller.
-        self._transition(target)
+        self._transition(target, checkpoint=False)
         self._approvals.append(approval)
+        self._checkpoint()
         return self.run
 
     def pause(self) -> WorkflowRun:
@@ -227,8 +408,19 @@ class Workflow:
         self._require_idle()
         if self.run.state != WorkflowState.PAUSED or self._resume_state is None:
             raise WorkflowError("Run is not paused")
-        self._transition(self._resume_state)
+        if (
+            self._worktree is not None
+            and self._resume_state == WorkflowState.IMPLEMENTING
+            and any(
+                item.execution.role == AgentRole.DEVELOPER for item in self._attempts
+            )
+        ):
+            raise WorkflowError(
+                "Inspect the interrupted worktree before starting a new run"
+            )
+        self._transition(self._resume_state, checkpoint=False)
         self._resume_state = None
+        self._checkpoint()
         return self.run
 
     def cancel(self) -> WorkflowRun:
@@ -239,10 +431,14 @@ class Workflow:
 
     def _require_idle(self) -> None:
         """Reject conflicting operations on a run that is already progressing."""
+        if self._stale:
+            raise PersistenceError("Reload the workflow before proceeding")
+        if self._interrupted:
+            raise WorkflowError("Recover the interrupted workflow before proceeding")
         if self._active:
             raise WorkflowError("Workflow is already advancing")
 
-    def _transition(self, target: WorkflowState) -> None:
+    def _transition(self, target: WorkflowState, *, checkpoint: bool = True) -> None:
         """Validate an edge before recording the new state."""
         current = self.run.state
         allowed = (
@@ -251,7 +447,10 @@ class Workflow:
                 current not in _TERMINAL
                 and target in {WorkflowState.FAILED, WorkflowState.CANCELLED}
             )
-            or (current in _PAUSABLE and target == WorkflowState.PAUSED)
+            or (
+                (current in _PAUSABLE or self._interrupted)
+                and target == WorkflowState.PAUSED
+            )
             or (current == WorkflowState.PAUSED and target == self._resume_state)
         )
         if not allowed:
@@ -260,6 +459,8 @@ class Workflow:
             )
         self._run = self.run.model_copy(update={"state": target})
         self._transitions.append(Transition(current, target, datetime.now(UTC)))
+        if checkpoint:
+            self._checkpoint()
 
     async def _scan_and_plan(self) -> None:
         """Carry the scan evidence into planning and stop at the first gate."""
@@ -272,10 +473,29 @@ class Workflow:
         self._transition(WorkflowState.AWAITING_IMPLEMENTATION_APPROVAL)
 
     async def _implement_and_review(self) -> None:
-        """Exercise implementation and review with simulated changes and checks."""
+        """Run a mock or worktree implementation and capture its review inputs."""
         assert self._plan is not None
-        await self._execute(DEVELOPER, DeveloperInput(plan=self._plan))
-        checks = list(self._simulation.checks)
+        developer_input = DeveloperInput(plan=self._plan)
+        if self._worktree is None:
+            await self._execute(DEVELOPER, developer_input)
+            diff = self._simulation.diff
+            checks = list(self._simulation.checks)
+        else:
+            workspace = self._worktree.prepare()
+            # A pre-existing dirty worktree requires inspection before any agent can write.
+            if self._worktree.snapshot().diff:
+                raise WorkflowError("Existing worktree changes require inspection")
+            await self._execute(
+                DEVELOPER,
+                developer_input,
+                provider_override=CodexProvider(worktree=self._worktree),
+                working_directory=workspace,
+            )
+            self._review = self._worktree.snapshot()
+            if not self._review.diff:
+                raise WorkflowError("Developer produced no reviewable changes")
+            diff = self._review.diff
+            checks = list(self._review.checks)
         self._transition(WorkflowState.TESTING)
         await self._execute(TESTER, TesterInput(checks=checks))
         self._transition(WorkflowState.REVIEWING)
@@ -283,31 +503,44 @@ class Workflow:
             REVIEWER,
             ReviewerInput(
                 objective=self._task.objective,
-                diff=self._simulation.diff,
+                diff=diff,
                 checks=checks,
             ),
         )
         await self._execute(
             SECURITY,
-            SecurityInput(objective=self._task.objective, diff=self._simulation.diff),
+            SecurityInput(objective=self._task.objective, diff=diff),
         )
         self._transition(WorkflowState.AWAITING_APPROVAL)
 
     async def _execute[Input: AgentData, Output: AgentData](
-        self, definition: AgentDefinition[Input, Output], data: Input
+        self,
+        definition: AgentDefinition[Input, Output],
+        data: Input,
+        *,
+        provider_override: AgentProvider | None = None,
+        working_directory: Path | None = None,
     ) -> Output:
         """Run a role, preserving the history of each bounded attempt."""
         request = definition.request(
-            data, self._repository.local_path, limits=self._limits
+            data, working_directory or self._repository.local_path, limits=self._limits
         )
-        provider = self._providers[definition.role]
-        for number in range(1, self._max_attempts + 1):
+        provider = provider_override or self._providers[definition.role]
+        # A live writer may already have changed files when an error is returned.
+        max_attempts = 1 if provider_override is not None else self._max_attempts
+        previous = sum(
+            item.execution.role == definition.role for item in self._attempts
+        )
+        for number in range(1, max_attempts + 1):
             attempt = AgentExecution(
                 run_id=self.run.id,
                 role=definition.role,
-                attempt=number,
+                attempt=previous + number,
                 started_at=datetime.now(UTC),
             )
+            # Persist the invocation before calling the provider so recovery can identify it.
+            self._attempts.append(Attempt(attempt, ()))
+            self._checkpoint()
             events: list[ExecutionEvent] = []
             status = ExecutionStatus.FAILED
             output_json = None
@@ -344,11 +577,11 @@ class Workflow:
             except (TimeoutError, ExecutionTimeout):
                 status = ExecutionStatus.TIMED_OUT
                 error = "Agent execution timed out"
-                if number == self._max_attempts:
+                if number == max_attempts:
                     raise ExecutionTimeout(error) from None
             except ProviderError:
                 error = "Provider failed to return a result"
-                if number == self._max_attempts:
+                if number == max_attempts:
                     raise ProviderError(error) from None
             finally:
                 # The attempt is finalized on every exit, including task cancellation.
@@ -356,7 +589,8 @@ class Workflow:
                 completed = attempt.model_copy(
                     update={"status": status, "finished_at": ended}
                 )
-                self._attempts.append(
-                    Attempt(completed, tuple(events), output_json, error)
+                self._attempts[-1] = Attempt(
+                    completed, tuple(events), output_json, error
                 )
+                self._checkpoint()
         raise AssertionError("Attempt counter exhausted without a return or error")

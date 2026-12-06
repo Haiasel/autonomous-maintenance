@@ -134,6 +134,8 @@ class Artifact(Record):
 
 
 class Approval(Record):
+    """Record a human decision and optionally identify the reviewed diff."""
+
     id: UUID = Field(default_factory=uuid4)
     run_id: UUID
     gate: ApprovalGate
@@ -141,6 +143,9 @@ class Approval(Record):
     actor: NonEmptyText
     decided_at: AwareDatetime
     rationale: NonEmptyText | None = None
+    review_digest: (
+        Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None
+    ) = None
 
 
 class ExecutionEvent(Record):

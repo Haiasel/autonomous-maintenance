@@ -83,3 +83,35 @@ decisions, and attempt history are kept in memory for the life of the workflow
 instance. The simulation runs entirely offline.
 
 See [the workflow ADR](docs/adr/0004-in-memory-workflow.md) for the phase boundary.
+
+## PostgreSQL and isolated Git worktrees
+
+Pass a `PostgresWorkflowStore(dsn)` to `Workflow` to persist a run. Call
+`store.migrate()` before first use. Reload a run with
+`Workflow.load(run_id, providers, store)` after restarting the application.
+If a checkpoint shows an active worker, confirm the worker has stopped before
+calling `recover_interrupted(previous_worker_stopped=True)`. The engine pauses
+interrupted stages for inspection. It can replay simulated work after
+`resume()`. Inspect an interrupted worktree before starting a new write run.
+
+For a trusted local repository, pass `worktree_root` outside the original
+checkout along with the store. Read the reserved base commit on
+`workflow.worktree` before approving implementation. The workflow then creates
+a detached worktree and uses the Codex Developer there. The other roles use the
+supplied mocks. Worktree verification currently records Git's whitespace check
+for tracked changes. The workflow leaves the checkout available for inspection.
+To accept, use the displayed `workflow.review.digest` as the final approval's
+`review_digest`.
+
+To run the PostgreSQL integration tests against a disposable local database:
+
+```sh
+docker run --rm --detach --name automaintainer-db \
+  -e POSTGRES_PASSWORD=fixture_only -e POSTGRES_DB=automaintainer \
+  -p 127.0.0.1:55432:5432 postgres:17
+export AUTOMAINTAINER_TEST_DSN='postgresql://postgres:fixture_only@127.0.0.1:55432/automaintainer'
+python -m pytest
+docker stop automaintainer-db
+```
+
+See [the persistence ADR](docs/adr/0005-durable-worktrees.md) for the transaction and recovery design.

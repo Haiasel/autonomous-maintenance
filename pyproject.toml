@@ -7,7 +7,7 @@ name = "autonomous-maintenance"
 version = "0.1.0"
 readme = "README.md"
 requires-python = ">=3.13"
-dependencies = ["pydantic>=2.10,<3"]
+dependencies = ["pydantic>=2.10,<3", "psycopg[binary]>=3.2,<4"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3.4,<10", "ruff>=0.9,<1", "mypy>=1.14,<2"]
@@ -29,3 +29,6 @@ select = ["E4", "E7", "E9", "F", "I"]
 python_version = "3.13"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[tool.setuptools.package-data]
+autonomous_maintenance = ["migrations/*.sql"]
