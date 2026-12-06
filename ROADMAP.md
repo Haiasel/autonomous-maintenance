@@ -5,7 +5,7 @@
 | 1 | Complete. Python 3.13 baseline, typed domain records, and development checks |
 | 2 | Complete. Read-only Codex CLI provider, ChatGPT authentication validation, and mock provider |
 | 3 | Complete. Six role definitions with prompts, validated schemas, workspace access, and execution limits |
-| 4 | Deterministic workflow with the mock provider and two human approval gates |
+| 4 | Complete. In-memory mock workflow with two approval gates, bounded retries, and execution history |
 | 5 | PostgreSQL persistence, versioned SQL migrations, and isolated Git worktrees |
 | 6 | Scheduled maintenance and reporting |
 | 7 | FastAPI API and server-rendered dashboard |

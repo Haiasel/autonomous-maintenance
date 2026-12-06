@@ -61,3 +61,25 @@ write access and can be exercised through the mock provider. The Codex
 adapter currently accepts read-only requests.
 
 See [the agent roles ADR](docs/adr/0003-agent-roles.md) for role boundaries.
+
+## Simulated maintenance workflow
+
+Create a `Workflow` with a repository, task, one mock provider per role, and a
+`Simulation` containing a diff and observed check results. The engine runs
+until a human decision is required.
+
+1. Await `workflow.advance()` to scan and plan. Inspect the planner output in
+   `workflow.attempts` at `AWAITING_IMPLEMENTATION_APPROVAL`.
+2. Call `workflow.decide(approval)` with an implementation decision for the
+   current run. If approved, await `workflow.advance()` again to simulate
+   implementation, testing, and review.
+3. At `AWAITING_APPROVAL`, inspect `workflow.simulation` and the role outputs
+   before recording a final review decision. Rejection at either gate ends the run.
+
+Use `pause()` and `resume()` before starting or at an approval gate. Use
+`cancel()` while idle or cancel the asyncio task running `advance()` to
+interrupt active work. A role gets up to two attempts by default. Transitions,
+decisions, and attempt history are kept in memory for the life of the workflow
+instance. The simulation runs entirely offline.
+
+See [the workflow ADR](docs/adr/0004-in-memory-workflow.md) for the phase boundary.
