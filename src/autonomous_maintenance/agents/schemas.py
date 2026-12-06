@@ -66,6 +66,7 @@ class DeveloperInput(AgentData):
     """Carry the plan selected by the application for implementation."""
 
     plan: PlanOutput
+    objective: NonEmptyText | None = None
 
 
 class DeveloperOutput(AgentData):

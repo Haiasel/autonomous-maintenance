@@ -1,12 +1,23 @@
 """Serve the local maintenance API and Jinja dashboard over the same store."""
 
+import asyncio
+import logging
 import os
 import secrets
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+)
 from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
@@ -22,19 +33,22 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from autonomous_maintenance.agents import AgentLimits
 from autonomous_maintenance.domain import (
     Approval,
     ApprovalDecision,
     ApprovalGate,
     NonEmptyText,
     Record,
+    Repository,
     ReviewDigest,
+    Task,
     WorkflowRun,
     WorkflowState,
 )
 from autonomous_maintenance.postgres import PostgresWorkflowStore, RunSummary
 from autonomous_maintenance.reporting import render_report
-from autonomous_maintenance.scheduling import utc_now
+from autonomous_maintenance.scheduling import Scenario, utc_now
 from autonomous_maintenance.workflow import (
     CheckpointConflict,
     PersistenceError,
@@ -52,6 +66,8 @@ _GATES = {
 }
 _PAGE_SIZE = 25
 _bearer = HTTPBearer(auto_error=False)
+_logger = logging.getLogger(__name__)
+_LIVE_READY = frozenset({WorkflowState.PENDING, WorkflowState.IMPLEMENTING})
 
 
 class Decision(Record):
@@ -101,7 +117,7 @@ def _browser_csrf(request: Request, supplied: str) -> None:
 
 def _apply_decision(
     store: PostgresWorkflowStore, run_id: UUID, change: Decision
-) -> WorkflowRun:
+) -> Workflow:
     """Use workflow gates and compare-and-swap rather than editing state in the web layer."""
     workflow = Workflow.load(run_id, None, store, expected_revision=change.revision)
     approval = Approval(
@@ -113,11 +129,39 @@ def _apply_decision(
         review_digest=change.review_digest,
         decided_at=utc_now(),
     )
-    return workflow.decide(approval)
+    workflow.decide(approval)
+    return workflow
 
 
-def create_app(store: PostgresWorkflowStore, token: str) -> FastAPI:
+def _advance_live(
+    store: PostgresWorkflowStore, run_id: UUID, expected_state: WorkflowState
+) -> None:
+    """Run a bounded stage after responding, leaving progress in PostgreSQL."""
+    try:
+        workflow = Workflow.load(run_id, None, store)
+        snapshot = workflow.snapshot()
+        # A second browser submission must not replay a stage or skip an approval gate.
+        if (
+            workflow.live
+            and not snapshot.active
+            and expected_state in _LIVE_READY
+            and snapshot.run.state == expected_state
+        ):
+            asyncio.run(workflow.advance())
+    except CheckpointConflict:
+        return
+    except Exception as error:
+        # Workflow records safe diagnostics. Keep prompts and repository output out of server logs.
+        _logger.warning("Live run %s stopped (%s)", run_id, type(error).__name__)
+
+
+def create_app(
+    store: PostgresWorkflowStore, token: str, *, worktree_root: Path | None = None
+) -> FastAPI:
     """Build the dashboard with a database store and one local operator credential."""
+    live_root = (
+        worktree_root or Path.home() / ".local/share/autonomous-maintenance/worktrees"
+    )
     if (
         len(token) < 32
         or not token.isascii()
@@ -204,9 +248,16 @@ def create_app(store: PostgresWorkflowStore, token: str) -> FastAPI:
         return render_report(snapshot)
 
     @api.post("/runs/{run_id}/approvals", status_code=201)
-    def decide_run(run_id: UUID, change: Decision) -> WorkflowRun:
-        """Record one decision through the existing workflow engine."""
-        return _apply_decision(store, run_id, change)
+    def decide_run(
+        run_id: UUID, change: Decision, background: BackgroundTasks
+    ) -> WorkflowRun:
+        """Record a decision and start approved live implementation in the background."""
+        workflow = _apply_decision(store, run_id, change)
+        if workflow.live and workflow.run.state == WorkflowState.IMPLEMENTING:
+            background.add_task(
+                _advance_live, store, run_id, WorkflowState.IMPLEMENTING
+            )
+        return workflow.run
 
     @api.get("/schedules")
     def list_schedules() -> tuple[ScheduleStatus, ...]:
@@ -284,8 +335,98 @@ def create_app(store: PostgresWorkflowStore, token: str) -> FastAPI:
             },
         )
 
+    @app.get("/runs/new", response_class=HTMLResponse)
+    def new_run(request: Request) -> Response:
+        """Show the one-off run form to the signed-in operator."""
+        if request.session.get("operator") is not True:
+            return RedirectResponse("/login", status_code=303)
+        return templates.TemplateResponse(
+            request,
+            "new_run.html",
+            {"repository_path": str(Path.cwd()), "objective": "", "mode": "live"},
+        )
+
+    @app.post("/runs/new")
+    def start_run(
+        request: Request,
+        background: BackgroundTasks,
+        repository_path: Annotated[NonEmptyText, Form()],
+        objective: Annotated[NonEmptyText, Form()],
+        csrf: Annotated[str, Form()],
+        mode: Annotated[Literal["live", "simulation"], Form()] = "simulation",
+    ) -> Response:
+        """Create a one-off run and begin scanning without blocking live requests."""
+        if request.session.get("operator") is not True:
+            return RedirectResponse("/login", status_code=303)
+        _browser_csrf(request, csrf)
+        values = {
+            "repository_path": repository_path,
+            "objective": objective,
+            "mode": mode,
+        }
+        try:
+            path = Path(repository_path).expanduser().resolve(strict=True)
+            if not path.is_dir():
+                raise NotADirectoryError
+        except (OSError, RuntimeError, ValueError):
+            return templates.TemplateResponse(
+                request,
+                "new_run.html",
+                {**values, "error": "Enter an existing local folder."},
+                status_code=422,
+            )
+
+        repository = Repository(local_path=path)
+        task = Task(
+            repository_id=repository.id, objective=objective, created_at=utc_now()
+        )
+        scenario = Scenario()
+        if mode == "live":
+            try:
+                workflow = Workflow(
+                    repository,
+                    task,
+                    None,
+                    scenario.simulation,
+                    store=store,
+                    worktree_root=live_root,
+                    live=True,
+                    limits=AgentLimits(timeout_seconds=300),
+                )
+            except WorktreeError:
+                return templates.TemplateResponse(
+                    request,
+                    "new_run.html",
+                    {
+                        **values,
+                        "error": "Use a Git repository with a commit and an external worktree location.",
+                    },
+                    status_code=422,
+                )
+            background.add_task(
+                _advance_live, store, workflow.run.id, WorkflowState.PENDING
+            )
+            return RedirectResponse(
+                f"/runs/{workflow.run.id}?working=1", status_code=303
+            )
+
+        workflow = Workflow(
+            repository, task, scenario.providers(), scenario.simulation, store=store
+        )
+        try:
+            # Mock runs finish locally, so the first rendered page can show their plan.
+            asyncio.run(workflow.advance())
+        except PersistenceError:
+            raise
+        except WorkflowError:
+            if workflow.run.state != WorkflowState.FAILED:
+                raise
+        return RedirectResponse(f"/runs/{workflow.run.id}", status_code=303)
+
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
-    def dashboard_run(request: Request, run_id: UUID) -> Response:
+    def dashboard_run(
+        request: Request, run_id: UUID, working: bool = False
+    ) -> Response:
         """Show attempts, the saved report, and controls for the current gate."""
         if request.session.get("operator") is not True:
             return RedirectResponse("/login", status_code=303)
@@ -298,13 +439,60 @@ def create_app(store: PostgresWorkflowStore, token: str) -> FastAPI:
                 "revision": revision,
                 "gate": None if snapshot.active else _GATES.get(snapshot.run.state),
                 "report": render_report(snapshot),
+                "publication": request.session.pop(f"published:{run_id}", None),
+                "refresh": snapshot.active
+                or (working and snapshot.live and snapshot.run.state in _LIVE_READY),
+                "can_continue": snapshot.live
+                and not snapshot.active
+                and snapshot.run.state in _LIVE_READY,
             },
         )
+
+    @app.post("/runs/{run_id}/publish")
+    def publish_run(
+        request: Request,
+        run_id: UUID,
+        csrf: Annotated[str, Form()],
+        update_checkout: Annotated[bool, Form()] = False,
+    ) -> Response:
+        """Publish an approved run and apply the optional local update."""
+        if request.session.get("operator") is not True:
+            return RedirectResponse("/login", status_code=303)
+        _browser_csrf(request, csrf)
+        snapshot, _ = store.load(run_id)
+        commit = snapshot.publish(update_checkout=update_checkout)
+        request.session[f"published:{run_id}"] = {
+            "commit": commit,
+            "checkout_updated": update_checkout,
+        }
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+    @app.post("/runs/{run_id}/continue")
+    def continue_run(
+        request: Request,
+        run_id: UUID,
+        background: BackgroundTasks,
+        csrf: Annotated[str, Form()],
+    ) -> Response:
+        """Resume a pending or approved live stage if its worker has not started."""
+        if request.session.get("operator") is not True:
+            return RedirectResponse("/login", status_code=303)
+        _browser_csrf(request, csrf)
+        snapshot, _ = store.load(run_id)
+        if (
+            not snapshot.live
+            or snapshot.active
+            or snapshot.run.state not in _LIVE_READY
+        ):
+            raise WorkflowError("This run has no stage ready to continue.")
+        background.add_task(_advance_live, store, run_id, snapshot.run.state)
+        return RedirectResponse(f"/runs/{run_id}?working=1", status_code=303)
 
     @app.post("/runs/{run_id}/decision")
     def dashboard_decision(
         request: Request,
         run_id: UUID,
+        background: BackgroundTasks,
         gate: Annotated[ApprovalGate, Form()],
         decision: Annotated[ApprovalDecision, Form()],
         actor: Annotated[NonEmptyText, Form()],
@@ -317,7 +505,7 @@ def create_app(store: PostgresWorkflowStore, token: str) -> FastAPI:
         if request.session.get("operator") is not True:
             return RedirectResponse("/login", status_code=303)
         _browser_csrf(request, csrf)
-        _apply_decision(
+        workflow = _apply_decision(
             store,
             run_id,
             Decision(
@@ -329,6 +517,11 @@ def create_app(store: PostgresWorkflowStore, token: str) -> FastAPI:
                 review_digest=review_digest,
             ),
         )
+        if workflow.live and workflow.run.state == WorkflowState.IMPLEMENTING:
+            background.add_task(
+                _advance_live, store, run_id, WorkflowState.IMPLEMENTING
+            )
+            return RedirectResponse(f"/runs/{run_id}?working=1", status_code=303)
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     @app.post("/schedules/{schedule_id}/status")
@@ -356,4 +549,9 @@ def from_environment() -> FastAPI:
         raise RuntimeError(
             "Set AUTOMAINTAINER_DSN and AUTOMAINTAINER_WEB_TOKEN before serving"
         )
-    return create_app(PostgresWorkflowStore(dsn), token)
+    root = os.getenv("AUTOMAINTAINER_WORKTREE_ROOT")
+    return create_app(
+        PostgresWorkflowStore(dsn),
+        token,
+        worktree_root=Path(root).expanduser() if root else None,
+    )

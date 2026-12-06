@@ -26,11 +26,12 @@ def _block(value: str, language: str = "text") -> str:
 def render_report(snapshot: WorkflowSnapshot) -> str:
     """Describe the recorded state, decisions, checks, and role outputs."""
     run = snapshot.run
-    mode = (
-        "Simulation. Role outputs and check results come from fixtures."
-        if snapshot.worktree is None
-        else "Worktree run. Planning and review outputs come from mocks. Git checks are observed."
-    )
+    if snapshot.live:
+        mode = "Live Codex run. Approved edits use a detached worktree."
+    elif snapshot.worktree is None:
+        mode = "Simulation. Role outputs and check results come from fixtures."
+    else:
+        mode = "Worktree run. Planning and review outputs come from mocks. Git checks are observed."
     lines = [
         "# Maintenance report",
         "",
@@ -71,6 +72,8 @@ def render_report(snapshot: WorkflowSnapshot) -> str:
     }:
         lines.extend(("This run is waiting for a maintainer decision.", ""))
 
+    if snapshot.failure:
+        lines.extend(("## Run stopped", "", _block(snapshot.failure), ""))
     lines.extend(("## Execution history", ""))
     if not snapshot.attempts:
         lines.extend(("No agent executions recorded.", ""))

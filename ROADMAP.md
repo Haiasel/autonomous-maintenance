@@ -10,6 +10,7 @@
 | 6 | Complete. Fixed-interval scheduling, atomic occurrence claims, and local Markdown reports |
 | 7 | Complete. Local FastAPI API, Jinja dashboard, and versioned operator approvals |
 | 8 | Parallel review complete. Alternative providers, Docker isolation, and MCP pending |
+| 9 | Dashboard commit and push for approved worktree runs with optional local fast-forward |
 
 ## PostgreSQL
 

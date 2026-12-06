@@ -36,7 +36,7 @@ process. Cancel the consuming task to interrupt an active run.
 
 - `CodexProvider` uses the locally installed Codex CLI and requires a ChatGPT
   login. Sign in with `codex login` and check using `codex login status`.
-  It starts Codex in read-only mode and expects a local Git repository.
+  It expects a local Git repository and uses read-only mode by default.
 - `MockProvider` accepts canned JSON and optional progress events. It uses the
   same response validation as the Codex provider and can run offline.
 
@@ -56,9 +56,9 @@ and Security roles. Each role turns a validated input model into an
 requirement. Pass `AgentLimits` to configure the timeout and UTF-8 byte budget
 for task context.
 
-The Tester summarizes checks run by the application. The Developer requires
-write access and can be exercised through the mock provider. The Codex
-adapter currently accepts read-only requests.
+The Tester summarizes checks run by the application. The Developer uses
+write access only inside an approved, verified worktree. The other roles
+use read-only Codex sessions in live runs.
 
 See [the agent roles ADR](docs/adr/0003-agent-roles.md) for role boundaries.
 
@@ -97,9 +97,9 @@ interrupted stages for inspection. It can replay simulated work after
 For a trusted local repository, pass `worktree_root` outside the original
 checkout along with the store. Read the reserved base commit on
 `workflow.worktree` before approving implementation. The workflow then creates
-a detached worktree and uses the Codex Developer there. The other roles use the
-supplied mocks. Worktree verification currently records Git's whitespace check
-for tracked changes. The workflow leaves the checkout available for inspection.
+a detached worktree and uses the Codex Developer there. With `live=True`,
+Codex also runs the other roles in read-only mode. Worktree verification
+currently records Git's whitespace check for tracked changes. The workflow leaves the checkout available for inspection.
 To accept, use the displayed `workflow.review.digest` as the final approval's
 `review_digest`.
 
@@ -165,9 +165,18 @@ python -m uvicorn autonomous_maintenance.web:from_environment --factory \
 
 Open <http://127.0.0.1:8000/> and enter the token from that shell. The dashboard
 lists runs and schedules, shows saved reports and diffs, and lets the operator
-record decisions and enable or disable future schedule occurrences. Keep
-using `run-due` for scheduled execution. Recording a decision advances the
-saved state and returns control to the operator.
+record decisions and enable or disable future schedule occurrences. Select
+**Start a run** to enter a local Git repository and an objective. Sign in with
+`codex login` before using **Live Codex**. The app scans and plans against a
+pinned commit, then waits for implementation approval. **Approve and start
+editing** runs the Developer in a detached worktree. The run page shows the
+actual diff, worktree path, and Git whitespace check when it reaches final
+approval. The changes stay in that worktree for inspection.
+
+Choose **Simulation** to use fixture responses. Keep using `run-due` for
+scheduled simulations. Optionally set `AUTOMAINTAINER_WORKTREE_ROOT` to an
+absolute directory outside the target checkout. Its default is
+`~/.local/share/autonomous-maintenance/worktrees`.
 
 The REST API accepts `Authorization: Bearer <operator-token>`. Use
 `GET /api/runs` for recent runs, `GET /api/runs/{run_id}` for details and the
@@ -189,3 +198,19 @@ fails after its retries, the other review is cancelled if it is still running.
 Cancelling the workflow closes both review streams.
 
 See [the parallel review ADR](docs/adr/0008-parallel-review.md) for the join and checkpoint behavior.
+
+
+## Publish approved changes
+
+On a completed worktree run with a reviewed diff, select **Commit and push**.
+The app creates a commit from the approved patch and pushes
+`autonomous-maintenance/<run-id>` to `origin`. Configure the repository's
+`origin`, Git identity, and push credentials before publishing. If a push
+fails after the local commit is saved, retry from the run page.
+
+Select **Also update the checked-out branch** to bring the approved changes
+into the original checkout immediately after the push. The app fast-forwards
+a clean branch at the run’s base commit. The remote push still targets the
+run branch.
+
+See [the publishing ADR](docs/adr/0009-publish-approved-changes.md) for the Git and approval design.

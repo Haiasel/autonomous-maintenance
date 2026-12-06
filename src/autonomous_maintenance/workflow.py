@@ -1,4 +1,4 @@
-"""Run one simulated maintenance workflow with explicit human approval gates."""
+"""Run maintenance workflows with explicit human approval gates."""
 
 import asyncio
 from collections.abc import Mapping
@@ -46,6 +46,7 @@ from autonomous_maintenance.domain import (
 )
 from autonomous_maintenance.providers import (
     AgentProvider,
+    AuthenticationError,
     Completed,
     ExecutionTimeout,
     Progress,
@@ -137,6 +138,41 @@ class WorkflowSnapshot(AgentData):
     max_attempts: int
     worktree: WorktreeSpec | None
     review: ReviewSnapshot | None
+    live: bool = False
+    failure: str | None = None
+
+    @property
+    def can_publish(self) -> bool:
+        """Require a completed worktree run with approval for this exact diff."""
+        return (
+            self.run.state == WorkflowState.COMPLETED
+            and not self.active
+            and self.worktree is not None
+            and self.review is not None
+            and bool(self.review.diff)
+            and any(
+                approval.run_id == self.run.id
+                and approval.gate == ApprovalGate.FINAL_REVIEW
+                and approval.decision == ApprovalDecision.APPROVED
+                and approval.review_digest == self.review.digest
+                for approval in self.approvals
+            )
+        )
+
+    def publish(self, *, update_checkout: bool = False) -> str:
+        """Publish the approved changes and optionally update the original checkout."""
+        if not self.can_publish or self.worktree is None or self.review is None:
+            raise WorkflowError("Only approved worktree changes can be published")
+        commit = self.worktree.commit_and_push(self.run.id, self.review.digest)
+        if update_checkout:
+            try:
+                self.worktree.update_checkout(commit)
+            except WorktreeError as error:
+                # The remote push succeeded even if the local branch could not move.
+                raise WorkflowError(
+                    f"Pushed commit {commit}. Local checkout update stopped. {error}"
+                ) from error
+        return commit
 
 
 class WorkflowStore(Protocol):
@@ -156,7 +192,7 @@ class WorkflowStore(Protocol):
 
 
 class Workflow:
-    """Own progression and history for one simulated run."""
+    """Own progression and history for one live or simulated run."""
 
     def __init__(
         self,
@@ -169,13 +205,16 @@ class Workflow:
         limits: AgentLimits = AgentLimits(),
         store: WorkflowStore | None = None,
         worktree_root: Path | None = None,
+        live: bool = False,
     ) -> None:
-        """Create a run with explicit mock providers and a bounded retry policy."""
+        """Create a run with an explicit execution mode and a bounded retry policy."""
         if task.repository_id != repository.id:
             raise ValueError("Task belongs to a different repository")
         if type(max_attempts) is not int or max_attempts < 1:
             raise ValueError("max_attempts must be a positive integer")
-        if providers is None and store is not None:
+        if live and (store is None or worktree_root is None):
+            raise ValueError("Live runs require durable storage and a worktree root")
+        if providers is None and store is not None and not live:
             raise ValueError("New durable workflows require execution providers")
         if providers is not None and (
             providers.keys() != set(AgentRole)
@@ -207,6 +246,8 @@ class Workflow:
             else None
         )
         self._review: ReviewSnapshot | None = None
+        self._live = live
+        self._failure: str | None = None
         self._store = store
         self._interrupted = False
         self._stale = False
@@ -237,6 +278,8 @@ class Workflow:
         )
         workflow._worktree = snapshot.worktree
         workflow._review = snapshot.review
+        workflow._live = snapshot.live
+        workflow._failure = snapshot.failure
         workflow._run = snapshot.run
         workflow._plan = snapshot.plan
         workflow._transitions = list(snapshot.transitions)
@@ -265,6 +308,8 @@ class Workflow:
             max_attempts=self._max_attempts,
             worktree=self._worktree,
             review=self._review,
+            live=self._live,
+            failure=self._failure,
         )
 
     def _checkpoint(self) -> None:
@@ -341,6 +386,11 @@ class Workflow:
         return self._simulation
 
     @property
+    def live(self) -> bool:
+        """Indicate whether the run uses Codex for its real repository stages."""
+        return self._live
+
+    @property
     def worktree(self) -> WorktreeSpec | None:
         """Show the reserved checkout and base before implementation approval."""
         return self._worktree
@@ -353,7 +403,7 @@ class Workflow:
     async def advance(self) -> WorkflowRun:
         """Run one stage until it reaches its next human decision."""
         self._require_idle()
-        if not self._providers:
+        if not self._providers and not self._live:
             raise WorkflowError(
                 "Execution providers are required to advance the workflow"
             )
@@ -376,6 +426,12 @@ class Workflow:
         except Exception as error:
             if self._stale:
                 raise
+            stage = self.run.state.value
+            self._failure = (
+                str(error)
+                if isinstance(error, (WorkflowError, WorktreeError))
+                else f"Execution stopped during {stage}. Inspect the attempt history."
+            )
             self._transition(WorkflowState.FAILED)
             if isinstance(error, (ProviderError, ValueError, WorktreeError)):
                 raise WorkflowError(
@@ -500,7 +556,9 @@ class Workflow:
     async def _implement_and_review(self) -> None:
         """Run a mock or worktree implementation and capture its review inputs."""
         assert self._plan is not None
-        developer_input = DeveloperInput(plan=self._plan)
+        developer_input = DeveloperInput(
+            plan=self._plan, objective=self._task.objective
+        )
         if self._worktree is None:
             await self._execute(DEVELOPER, developer_input)
             diff = self._simulation.diff
@@ -556,10 +614,32 @@ class Workflow:
         working_directory: Path | None = None,
     ) -> Output:
         """Run a role, preserving the history of each bounded attempt."""
-        request = definition.request(
-            data, working_directory or self._repository.local_path, limits=self._limits
-        )
-        provider = provider_override or self._providers[definition.role]
+        checkout = working_directory or self._repository.local_path
+        if self._live:
+            assert self._worktree is not None
+            if definition.role in {AgentRole.SCANNER, AgentRole.PLANNER}:
+                checkout = self._worktree.repository
+            else:
+                checkout = self._worktree.path
+        request = definition.request(data, checkout, limits=self._limits)
+        if self._live and definition.role in {AgentRole.SCANNER, AgentRole.PLANNER}:
+            # Keep the read-only plan tied to the commit that the writer will receive.
+            assert self._worktree is not None
+            request = request.model_copy(
+                update={
+                    "prompt": (
+                        f"{request.prompt}\n\nInspect committed content at Git revision "
+                        f"{self._worktree.base_commit}. Use that revision when reading files "
+                        "and exclude any local uncommitted changes."
+                    )
+                }
+            )
+        if provider_override is not None:
+            provider = provider_override
+        elif self._live:
+            provider = CodexProvider()
+        else:
+            provider = self._providers[definition.role]
         # A live writer may already have changed files when an error is returned.
         max_attempts = 1 if provider_override is not None else self._max_attempts
         previous = sum(
@@ -614,6 +694,9 @@ class Workflow:
                 error = "Agent execution timed out"
                 if number == max_attempts:
                     raise ExecutionTimeout(error) from None
+            except AuthenticationError:
+                error = "Sign in with ChatGPT using codex login, then start a new run."
+                raise
             except ProviderError:
                 error = "Provider failed to return a result"
                 if number == max_attempts:

@@ -5,6 +5,7 @@ import subprocess
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from autonomous_maintenance.agents.schemas import AgentData, CheckResult, CheckStatus
@@ -92,8 +93,8 @@ class WorktreeSpec(AgentData):
             "Worktree is missing, unregistered, or no longer at the approved base"
         )
 
-    def snapshot(self) -> ReviewSnapshot:
-        """Capture tracked and untracked changes and run Git's whitespace check."""
+    def _patch(self) -> str:
+        """Capture the exact tracked and untracked patch used for review."""
         self.verify()
         diff = _git(
             self.path,
@@ -121,6 +122,11 @@ class WorktreeSpec(AgentData):
                 name,
                 accepts=(0, 1),
             ).stdout
+        return diff
+
+    def snapshot(self) -> ReviewSnapshot:
+        """Capture tracked and untracked changes and run Git's whitespace check."""
+        diff = self._patch()
         check = _git(
             self.path,
             "diff",
@@ -145,11 +151,132 @@ class WorktreeSpec(AgentData):
             ),
         )
 
+    def commit_and_push(self, run_id: UUID, digest: str) -> str:
+        """Publish the approved patch on a run-specific branch on origin."""
+        patch = self._patch()
+        if (
+            sha256(patch.encode("utf-8", errors="surrogateescape")).hexdigest()
+            != digest
+        ):
+            raise WorktreeError("Worktree changed after approval")
+        if not patch:
+            raise WorktreeError("The reviewed run has no changes to publish")
+        _git(self.repository, "remote", "get-url", "--push", "origin")
+
+        # Build the commit from the reviewed patch. The checkout and its real
+        # index can change independently once the patch has been captured.
+        with TemporaryDirectory(prefix="automaintenance-index-") as directory:
+            index = Path(directory) / "index"
+            _git(self.path, "read-tree", self.base_commit, index=index)
+            _git(
+                self.path,
+                "apply",
+                "--cached",
+                "--binary",
+                "-",
+                index=index,
+                input_text=patch,
+            )
+            tree = _git(self.path, "write-tree", index=index).stdout.strip()
+
+        ref = f"refs/heads/autonomous-maintenance/{run_id}"
+        existing = _git(
+            self.repository, "rev-parse", "--verify", "--quiet", ref, accepts=(0, 1)
+        )
+        if existing.returncode == 0:
+            commit = existing.stdout.strip()
+            identity = _git(self.repository, "show", "-s", "--format=%T %P", commit)
+            if identity.stdout.strip() != f"{tree} {self.base_commit}":
+                raise WorktreeError("The local run branch contains a different commit")
+        else:
+            commit = _git(
+                self.path,
+                "commit-tree",
+                tree,
+                "-p",
+                self.base_commit,
+                "-m",
+                f"Apply approved maintenance run {run_id}",
+            ).stdout.strip()
+            # Create the ref only if it is still absent. A retry reuses it
+            # after an interrupted push, and concurrent requests cannot replace it.
+            _git(self.repository, "update-ref", ref, commit, "")
+        try:
+            _git(
+                self.repository,
+                "push",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "origin",
+                f"{commit}:{ref}",
+            )
+        except WorktreeError as error:
+            raise WorktreeError(
+                "Commit saved on the local run branch. Push to origin failed. "
+                "Check Git credentials and branch permissions, then retry."
+            ) from error
+        return commit
+
+    def update_checkout(self, commit: str) -> None:
+        """Fast-forward the original checkout from the run's approved base."""
+        repo = self.repository
+        if (
+            repo.resolve() != repo
+            or Path(_git(repo, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+            != repo
+        ):
+            raise WorktreeError("The original checkout could not be verified")
+        if _git(repo, "symbolic-ref", "--quiet", "HEAD", accepts=(0, 1)).returncode:
+            raise WorktreeError("Check out a branch in the original repository")
+        if _git(
+            repo,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ).stdout:
+            raise WorktreeError("The original checkout has uncommitted changes")
+
+        # An interrupted operation can leave a clean-looking working tree.
+        for marker in (
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-merge",
+            "rebase-apply",
+            "sequencer",
+        ):
+            marker_path = _git(repo, "rev-parse", "--git-path", marker).stdout.strip()
+            if (repo / marker_path).exists():
+                raise WorktreeError("Finish the Git operation in the original checkout")
+
+        head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        if head == commit:
+            return
+        if head != self.base_commit:
+            raise WorktreeError(
+                "The checked-out branch has moved since this run started"
+            )
+
+        # Git also checks for conflicts at write time. Protect ignored files,
+        # which a normal Git merge is allowed to replace.
+        _git(repo, "merge", "--ff-only", "--no-overwrite-ignore", commit)
+
 
 def _git(
-    cwd: Path, *args: str, accepts: tuple[int, ...] = (0,)
+    cwd: Path,
+    *args: str,
+    accepts: tuple[int, ...] = (0,),
+    index: Path | None = None,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run fixed application-selected Git operations without a shell or Git hooks."""
+    env = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
     try:
         result = subprocess.run(
             [
@@ -161,11 +288,8 @@ def _git(
                 *args,
             ],
             cwd=cwd,
-            env={
-                key: value
-                for key, value in os.environ.items()
-                if not key.startswith("GIT_")
-            },
+            env=env,
+            input=input_text,
             capture_output=True,
             encoding="utf-8",
             errors="surrogateescape",

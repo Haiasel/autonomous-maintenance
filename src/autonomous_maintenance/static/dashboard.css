@@ -41,7 +41,7 @@ h2 { margin: 0 0 .85rem; font-size: 1.2rem; }
 .login-panel { max-width: 34rem; margin-inline: auto; }
 .form-stack { display: grid; gap: .55rem; max-width: 34rem; }
 .form-stack label { font-weight: 650; }
-input:not([type="hidden"]), textarea { width: 100%; padding: .45rem .6rem; border: 1px solid #869a90; border-radius: .35rem; background: #fcfdfc; color: inherit; }
+input:not([type="hidden"]):not([type="radio"]), textarea { width: 100%; padding: .45rem .6rem; border: 1px solid #869a90; border-radius: .35rem; background: #fcfdfc; color: inherit; }
 .form-stack > button { justify-self: start; margin-top: .55rem; }
 .actions { margin-top: .6rem; }
 .error { color: #8a2c20; }
@@ -64,3 +64,12 @@ pre { margin-bottom: 0; overflow: auto; max-height: 34rem; border: 1px solid var
   th, td { padding-inline: .4rem; }
   .header-inner nav { gap: .65rem; }
 }
+
+/* Keep the primary dashboard action visible on narrow screens. */
+.page-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .65rem 1rem; }
+.button-link { display: inline-block; background: var(--accent); color: #fff; padding: .5rem .85rem; border-radius: .45rem; text-decoration: none; }
+.button-link:hover { color: #fff; filter: brightness(.9); }
+
+/* Present the two execution modes as one labeled form control. */
+.mode-options { display: flex; flex-wrap: wrap; gap: .75rem; border: 1px solid var(--line); border-radius: .45rem; }
+.mode-options label { font-weight: 500; }

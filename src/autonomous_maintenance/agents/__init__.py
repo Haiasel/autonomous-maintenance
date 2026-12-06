@@ -93,8 +93,9 @@ PLANNER = AgentDefinition[PlanInput, PlanOutput](
 DEVELOPER = AgentDefinition[DeveloperInput, DeveloperOutput](
     role=AgentRole.DEVELOPER,
     instructions=(
-        "Apply the supplied plan only within the assigned isolated workspace. "
-        "Summarize the changes and list the modified files."
+        "Apply the approved plan for the supplied objective within the assigned isolated workspace. "
+        "Edit the files directly and leave the changes for review. Avoid Git commits, branch changes, "
+        "network commands, and changes outside the approved plan. Summarize the changes and list the modified files."
     ),
     input_model=DeveloperInput,
     output_model=DeveloperOutput,

@@ -22,5 +22,19 @@ a separate frontend runtime, and its escaping keeps saved report text inert.
 
 The service is a local, single-operator interface. The displayed actor is
 entered by the operator. The existing CLI continues to run scheduled jobs.
-Approval requests update workflow state and return without launching an
-agent. Browser sessions last up to four hours.
+Approval requests update workflow state before starting any approved live
+implementation in the background. Browser sessions last up to four hours.
+
+## Live one-off runs
+
+The dashboard can start a live run against a trusted local Git checkout. It
+records the selected commit and lets Codex inspect it read-only before asking
+for implementation approval. After approval, the background stage creates
+a detached worktree and gives the Developer write access there. Read-only
+reviews use the captured diff and the Git check results. Final approval
+records acceptance of that diff. The worktree remains available for review.
+
+The browser redirects to the durable run immediately while Codex works. A
+checkpoint revision prevents two submissions from claiming the same stage.
+The unclaimed stage can be continued from the run page. An interrupted worker
+that already claimed a stage follows the existing recovery process.

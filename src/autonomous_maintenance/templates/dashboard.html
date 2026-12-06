@@ -1,7 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Runs and schedules · Autonomous Maintenance{% endblock %}
 {% block content %}
-<h1>Maintenance runs</h1>
+<div class="page-heading">
+  <h1>Maintenance runs</h1>
+  <a class="button-link" href="/runs/new">Start a run</a>
+</div>
 <section class="panel" aria-labelledby="run-list-heading">
   <h2 id="run-list-heading">Recent runs</h2>
   {% if runs %}
@@ -13,7 +16,7 @@
         <tr>
           <td><a href="/runs/{{ item.run.id }}">{{ item.objective }}</a></td>
           <td><span class="state">{{ item.run.state.value.replace('_', ' ') }}</span></td>
-          <td>{{ 'Worktree' if item.worktree else 'Simulation' }}</td>
+          <td>{{ 'Live Codex' if item.live else ('Worktree' if item.worktree else 'Simulation') }}</td>
           <td><time datetime="{{ item.run.created_at.isoformat() }}">{{ item.run.created_at.strftime('%Y-%m-%d %H:%M %Z') }}</time></td>
         </tr>
       {% endfor %}

@@ -1,19 +1,51 @@
 {% extends "base.html" %}
 {% block title %}Run details · Autonomous Maintenance{% endblock %}
+{% block head %}{% if refresh %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
 {% block content %}
 {% set run = snapshot.run %}
 <a class="back" href="/">All runs</a>
 <h1>{{ snapshot.task.objective }}</h1>
 <dl class="run-meta">
   <div><dt>State</dt><dd class="state">{{ run.state.value.replace('_', ' ') }}</dd></div>
-  <div><dt>Mode</dt><dd>{{ 'Worktree' if snapshot.worktree else 'Simulation' }}</dd></div>
+  <div><dt>Mode</dt><dd>{{ 'Live Codex' if snapshot.live else ('Worktree' if snapshot.worktree else 'Simulation') }}</dd></div>
   <div><dt>Run ID</dt><dd><code>{{ run.id }}</code></dd></div>
 </dl>
+{% if refresh %}
+<p role="status">This page refreshes while the run is working.</p>
+{% endif %}
+{% if can_continue %}
+<form method="post" action="/runs/{{ run.id }}/continue">
+  <input type="hidden" name="csrf" value="{{ request.session.csrf }}">
+  <button type="submit" class="quiet">Continue run</button>
+</form>
+{% endif %}
+{% if snapshot.failure %}
+<p role="alert" class="error">{{ snapshot.failure }}</p>
+{% endif %}
 {% if snapshot.review %}
 <section class="panel">
   <h2>Reviewed diff</h2>
+  <p>Worktree <code>{{ snapshot.worktree.path }}</code></p>
   <p>SHA-256 <code>{{ snapshot.review.digest }}</code></p>
   <pre>{{ snapshot.review.diff }}</pre>
+</section>
+{% endif %}
+{% if snapshot.can_publish %}
+<section class="panel">
+  <h2>Publish changes</h2>
+  <p>Push to <code>origin</code> on branch <code>autonomous-maintenance/{{ run.id }}</code>.</p>
+  {% if publication %}
+  <p role="status">Pushed commit <code>{{ publication.commit }}</code>.{% if publication.checkout_updated %} Updated the original checkout.{% endif %}</p>
+  {% endif %}
+  <form method="post" action="/runs/{{ run.id }}/publish">
+    <input type="hidden" name="csrf" value="{{ request.session.csrf }}">
+    <label>
+      <input type="checkbox" name="update_checkout" value="true">
+      Also update the checked-out branch in <code>{{ snapshot.worktree.repository }}</code>
+    </label>
+    <p>The branch must be clean and at the run’s base commit.</p>
+    <button type="submit">Commit and push</button>
+  </form>
 </section>
 {% endif %}
 {% if gate %}
@@ -35,7 +67,7 @@
     <label for="rationale">Rationale <span class="muted">(optional)</span></label>
     <textarea id="rationale" name="rationale" rows="3"></textarea>
     <div class="actions">
-      <button name="decision" value="approved" type="submit">Approve</button>
+      <button name="decision" value="approved" type="submit">{{ 'Approve and start editing' if snapshot.live and gate.value == 'implementation' else 'Approve' }}</button>
       <button name="decision" value="rejected" type="submit" class="quiet">Reject</button>
     </div>
   </form>

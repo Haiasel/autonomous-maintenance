@@ -33,6 +33,7 @@ class RunSummary(Record):
     objective: str
     active: bool
     worktree: bool
+    live: bool = False
 
 
 class PostgresWorkflowStore:
@@ -121,7 +122,8 @@ class PostgresWorkflowStore:
             rows = conn.execute(
                 "SELECT jsonb_build_object("
                 "'run', snapshot->'run', 'objective', snapshot->'task'->'objective', "
-                "'active', snapshot->'active', 'worktree', snapshot->'worktree' IS DISTINCT FROM 'null'::jsonb) "
+                "'active', snapshot->'active', 'worktree', snapshot->'worktree' IS DISTINCT FROM 'null'::jsonb, "
+                "'live', COALESCE(snapshot->'live', 'false'::jsonb)) "
                 "FROM maintenance_runs "
                 "ORDER BY (snapshot->'run'->>'created_at')::timestamptz DESC, id DESC "
                 "LIMIT %s OFFSET %s",
